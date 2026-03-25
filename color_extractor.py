@@ -1,100 +1,85 @@
 # color_extractor.py - Core logic for color extraction
-from PIL import Image
-import numpy as np
-from scipy.cluster.vq import kmeans, vq
-import webcolors
 import os
+from typing import Any
 
-def rgb_to_hex(rgb):
-    """Converts an RGB tuple to a HEX string."""
-    return '#%02x%02x%02x' % rgb
+import numpy as np
+from PIL import Image
+from scipy.cluster.vq import kmeans, vq
 
-def get_top_n_colors(image_path, num_colors=10):
+
+def rgb_to_hex(rgb: tuple[int, int, int]) -> str:
+    """Convert an RGB tuple to a HEX string."""
+    r, g, b = rgb
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _sanitize_num_colors(num_colors: Any) -> int:
+    """Normalize requested cluster count to a safe integer range."""
+    try:
+        value = int(num_colors)
+    except (TypeError, ValueError):
+        value = 8
+    return max(1, min(value, 20))
+
+
+def get_top_n_colors(image_path: str, num_colors: int = 10) -> list[tuple[str, tuple[int, int, int], float]]:
     """
-    Extracts the top N most common colors from an image using K-Means clustering.
+    Extract top N dominant colors using K-Means clustering.
 
-    Args:
-        image_path (str): The path to the input image file.
-        num_colors (int): The number of dominant colors to extract.
-
-    Returns:
-        list: A list of tuples, where each tuple contains (hex_code, rgb_tuple, percentage_of_pixels).
-              Returns None if an error occurs.
+    Returns an empty list for invalid inputs or extraction failures.
     """
-    if not os.path.exists(image_path):
-        print(f"Error: Image file not found at '{image_path}'")
-        return None
+    if not image_path or not os.path.exists(image_path):
+        return []
+
+    safe_num_colors = _sanitize_num_colors(num_colors)
 
     try:
-        img = Image.open(image_path)
-        img = img.convert("RGB")
+        with Image.open(image_path) as img:
+            img_rgb = img.convert("RGB")
+            # Downscale very large images to keep runtime stable for web requests.
+            img_rgb.thumbnail((800, 800))
+            pixels = np.array(img_rgb).reshape(-1, 3)
 
-        pixels = np.array(img).reshape(-1, 3)
+        if pixels.size == 0:
+            return []
 
-        # Handle cases where image might be too small or has too few unique colors
-        # Ensure there are enough unique pixels to form num_colors clusters
         unique_pixels_count = len(np.unique(pixels, axis=0))
-        actual_num_clusters = min(num_colors, unique_pixels_count)
+        actual_num_clusters = min(safe_num_colors, unique_pixels_count)
+        if actual_num_clusters <= 0:
+            return []
 
-        if actual_num_clusters == 0: # If image is completely empty or transparent after conversion
-            print("No discernible colors found in the image.")
-            return [] # Return an empty list if no colors can be extracted
+        codebook, _ = kmeans(pixels.astype(float), actual_num_clusters, iter=20)
+        cluster_indices, _ = vq(pixels, codebook)
 
-        codebook, distortion = kmeans(pixels.astype(float), actual_num_clusters, iter=20)
-
-        cluster_indices, min_distortions = vq(pixels, codebook)
-
-        color_counts = np.bincount(cluster_indices, minlength=actual_num_clusters) # Ensure minlength for bincount
-
+        color_counts = np.bincount(cluster_indices, minlength=actual_num_clusters)
         total_pixels = len(pixels)
         color_percentages = (color_counts / total_pixels) * 100
 
-        dominant_colors_info = []
-        # Iterate only up to the actual number of clusters found by kmeans
-        for i in range(len(codebook)): # <--- CORRECTED LINE
-            rgb_tuple_float = codebook[i]
-            rgb_int = tuple(np.round(rgb_tuple_float).astype(int))
+        dominant_colors_info: list[tuple[str, tuple[int, int, int], float]] = []
+        for i in range(len(codebook)):
+            rgb_int = tuple(np.clip(np.round(codebook[i]), 0, 255).astype(int))
             hex_code = rgb_to_hex(rgb_int)
-            percentage = color_percentages[i]
+            percentage = float(color_percentages[i])
             dominant_colors_info.append((hex_code, rgb_int, percentage))
 
-        dominant_colors_info.sort(key=lambda x: x[2], reverse=True)
-
+        dominant_colors_info.sort(key=lambda item: item[2], reverse=True)
         return dominant_colors_info
+    except Exception:
+        return []
 
-    except FileNotFoundError:
-        print(f"Error: The image file was not found at {image_path}")
-        return None
-    except ValueError as ve:
-        # Catch specific ValueError from kmeans if input is problematic (e.g., too few unique pixels)
-        print(f"ValueError during color extraction (likely too few unique colors for {num_colors} clusters): {ve}")
-        return [] # Return empty list in this case
-    except Exception as e:
-        print(f"An unexpected error occurred during color extraction: {e}")
-        return None
 
 if __name__ == "__main__":
-    # --- For local testing ---
     dummy_image_path = "test_image.png"
     if not os.path.exists(dummy_image_path):
-        print(f"'{dummy_image_path}' not found. Creating a dummy test image.")
         img_array = np.zeros((100, 100, 3), dtype=np.uint8)
-        img_array[:50, :50] = [255, 0, 0]    # Red
-        img_array[:50, 50:] = [0, 255, 0]    # Green
-        img_array[50:, :50] = [0, 0, 255]    # Blue
-        # Added a 4th color to make it more interesting for tests
-        img_array[50:, 50:] = [255, 255, 0]  # Yellow
-        # Test with fewer colors (e.g., only one color)
-        # img_array[:,:] = [100, 100, 100] # Gray image
-        dummy_img = Image.fromarray(img_array)
-        dummy_img.save(dummy_image_path)
-        print(f"Dummy image '{dummy_image_path}' created for testing.")
+        img_array[:50, :50] = [255, 0, 0]
+        img_array[:50, 50:] = [0, 255, 0]
+        img_array[50:, :50] = [0, 0, 255]
+        img_array[50:, 50:] = [255, 255, 0]
+        Image.fromarray(img_array).save(dummy_image_path)
 
-    print(f"Extracting colors from {dummy_image_path}...")
-    # Test with a number of colors that might be greater than actual distinct colors
     top_colors = get_top_n_colors(dummy_image_path, num_colors=10)
     if top_colors:
-        print("\nTop colors found:")
         for hex_code, rgb_tuple, percentage in top_colors:
             print(f"HEX: {hex_code}, RGB: {rgb_tuple}, Percentage: {percentage:.2f}%")
     else:

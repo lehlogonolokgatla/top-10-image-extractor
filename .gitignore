@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Virtual environments
+venv/
+.venv/
+
+# IDE and local config
+.idea/
+.vscode/
+.env
+
+# Gradio and local runtime artifacts
+.gradio/
+*.log
+temp_uploaded_image.png
+
+# OS files
+.DS_Store
+Thumbs.db

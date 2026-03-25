@@ -1,96 +1,101 @@
 # app.py - Gradio Interface for Image Color Extractor
-import gradio as gr
 import os
-from color_extractor import get_top_n_colors  # Import our core logic
-from PIL import Image  # Import Pillow for direct image handling
+import tempfile
+from typing import Any
+
+import gradio as gr
+
+from color_extractor import get_top_n_colors
 
 
-def display_color_palette(image_input_pil, num_colors):  # Renamed to clearly indicate PIL Image object
-    """
-    Gradio interface function to process an uploaded image and display top colors.
-    Takes a PIL Image object directly.
-    """
+def _text_color_for_background(rgb: tuple[int, int, int]) -> str:
+    """Choose readable foreground text color based on perceived brightness."""
+    r, g, b = rgb
+    return "white" if (r * 0.299 + g * 0.587 + b * 0.114) < 186 else "black"
+
+
+def display_color_palette(image_input_pil: Any, num_colors: int):
+    """Process uploaded image and return status, HTML palette, and raw data."""
     if image_input_pil is None:
-        return "Please upload an image file.", "", ""
+        return "Please upload an image file.", "", []
 
+    temp_image_path = None
     try:
-        # Save the PIL Image object to a temporary file, then pass the path to color_extractor.
-        # This ensures get_top_n_colors continues to work with a file path as it expects.
-        # We'll use Gradio's built-in tempfile handling for this.
-        temp_image_path = "temp_uploaded_image.png"  # You can make this more unique if needed
-        image_input_pil.save(temp_image_path)  # Save the PIL Image to a temporary file
+        # Use a unique temp file per request to avoid collisions under concurrent usage.
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as temp_file:
+            temp_image_path = temp_file.name
+        image_input_pil.save(temp_image_path)
 
-        print(f"Processing image from temp file: {temp_image_path} for {num_colors} colors...")
         top_colors_info = get_top_n_colors(temp_image_path, num_colors=num_colors)
-
-        # Clean up the temporary file immediately after processing
-        os.remove(temp_image_path)
-
-        if top_colors_info is None:
-            return "Failed to extract colors. Please ensure it's a valid image and try again.", "", ""
-
-        status_message = "Top colors extracted successfully!"
+        if not top_colors_info:
+            return "No dominant colors could be extracted from this image.", "", []
 
         color_blocks_html = []
         for hex_code, rgb_tuple, percentage in top_colors_info:
-            r, g, b = int(rgb_tuple[0]), int(rgb_tuple[1]), int(rgb_tuple[2])
+            rgb = (int(rgb_tuple[0]), int(rgb_tuple[1]), int(rgb_tuple[2]))
+            text_color = _text_color_for_background(rgb)
+            color_blocks_html.append(
+                f"""
+                <div style="
+                    display: inline-flex;
+                    flex-direction: column;
+                    justify-content: center;
+                    align-items: center;
+                    width: 110px;
+                    height: 110px;
+                    background-color: {hex_code};
+                    border: 1px solid #ccc;
+                    margin: 5px;
+                    border-radius: 8px;
+                    box-shadow: 2px 2px 5px rgba(0,0,0,0.2);
+                    color: {text_color};
+                    font-family: sans-serif;
+                    font-size: 0.9em;
+                    text-align: center;
+                ">
+                    <strong>{hex_code}</strong><br>
+                    ({rgb[0]}, {rgb[1]}, {rgb[2]})<br>
+                    {percentage:.2f}%
+                </div>
+                """
+            )
 
-            color_block = f"""
-            <div style="
-                display: inline-block;
-                width: 100px;
-                height: 100px;
-                background-color: {hex_code};
-                border: 1px solid #ccc;
-                margin: 5px;
-                vertical-align: top;
-                text-align: center;
-                font-family: sans-serif;
-                font-size: 0.9em;
-                color: {'white' if (r * 0.299 + g * 0.587 + b * 0.114) < 186 else 'black'};
-                display: flex;
-                flex-direction: column;
-                justify-content: center;
-                align-items: center;
-                border-radius: 8px;
-                box-shadow: 2px 2px 5px rgba(0,0,0,0.2);
-            ">
-                <strong>{hex_code}</strong><br>
-                ({r}, {g}, {b})<br>
-                {percentage:.2f}%
-            </div>
-            """
-            color_blocks_html.append(color_block)
-
-        combined_html = "".join(color_blocks_html)
-
-        # Ensure that the JSON output is always a valid JSON serializable object, even if empty
-        json_output = top_colors_info if top_colors_info else []
-        return status_message, combined_html, json_output
-
-    except Exception as e:
-        print(f"Error in display_color_palette: {e}")
-        return f"An unexpected error occurred: {e}", "", []  # Ensure JSON output is an empty list on error
-        # to prevent orjson.JSONDecodeError
+        return "Top colors extracted successfully!", "".join(color_blocks_html), top_colors_info
+    except Exception:
+        return "An unexpected error occurred while processing the image.", "", []
+    finally:
+        if temp_image_path and os.path.exists(temp_image_path):
+            os.remove(temp_image_path)
 
 
-# Define the Gradio interface
-iface = gr.Interface(
-    fn=display_color_palette,
-    inputs=[
-        gr.Image(type="pil", label="Upload Image (JPG, PNG)", interactive=True),  # Changed type to "pil"
-        gr.Slider(minimum=1, maximum=20, value=10, step=1, label="Number of Colors to Extract")
-    ],
-    outputs=[
-        gr.Textbox(label="Status"),
-        gr.HTML(label="Top Colors Palette"),
-        gr.JSON(label="Raw Color Data (for debugging/dev)", visible=False)
-    ],
-    title="Image Color Extractor",
-    description="Upload an image to identify the most dominant colors present in it. Displays HEX codes, RGB values, and their percentage prevalence."
-)
+def build_interface() -> gr.Interface:
+    """Create the Gradio interface so it can be imported by deployment platforms."""
+    show_debug_json = os.getenv("SHOW_DEBUG_JSON", "false").lower() == "true"
+    return gr.Interface(
+        fn=display_color_palette,
+        inputs=[
+            gr.Image(type="pil", label="Upload Image (JPG, PNG)", interactive=True),
+            gr.Slider(minimum=1, maximum=20, value=8, step=1, label="Number of Colors to Extract"),
+        ],
+        outputs=[
+            gr.Textbox(label="Status"),
+            gr.HTML(label="Top Colors Palette"),
+            gr.JSON(label="Raw Color Data", visible=show_debug_json),
+        ],
+        title="Image Color Extractor",
+        description=(
+            "Upload an image to identify dominant colors. "
+            "Each swatch includes HEX, RGB, and prevalence percentage."
+        ),
+    )
+
+
+iface = build_interface()
+
 
 # Launch the interface
 if __name__ == "__main__":
-    print("Launching Gradio interface. Look for the local URL in the output.")
-    iface.launch(share=True)
+    server_name = os.getenv("GRADIO_SERVER_NAME", "127.0.0.1")
+    server_port = int(os.getenv("GRADIO_SERVER_PORT", "7860"))
+    share = os.getenv("GRADIO_SHARE", "false").lower() == "true"
+    iface.launch(server_name=server_name, server_port=server_port, share=share)
