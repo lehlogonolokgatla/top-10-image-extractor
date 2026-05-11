@@ -1,0 +1,1 @@
+Portfolio-ready Gradio app that extracts dominant colors from an uploaded image using K-Means clustering.
